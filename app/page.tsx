@@ -565,8 +565,8 @@ export default function Home() {
           >
             入力内容を保存
           </button>
-          {savedMessage && !dirty && (
-            <p className="mt-3 text-center text-sm font-medium text-green-700">
+          {savedMessage && (!dirty || savedMessage.startsWith("保存できません")) && (
+            <p className={"mt-3 text-center text-sm font-medium " + (savedMessage.startsWith("保存できません") ? "text-red-700" : "text-green-700")} role="status">
               {savedMessage}
             </p>
           )}
