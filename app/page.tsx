@@ -24,6 +24,9 @@ type SavedData = {
   predictedRate: string;
 };
 
+type Course = SavedData & { id: string };
+const storageKey = "gradeSimulatorV3";
+
 const initialItems: EvaluationItem[] = [
   { id: "quiz", name: "小テスト", weight: "20", earned: "" },
   { id: "report", name: "レポート", weight: "30", earned: "" },
@@ -46,32 +49,7 @@ function round1(value: number) {
   return Math.round(value * 10) / 10;
 }
 
-export default function Home() {
-  const [subject, setSubject] = useState("");
-  const [syllabusUrl, setSyllabusUrl] = useState("");
-  const [items, setItems] = useState<EvaluationItem[]>(initialItems);
-  const [thresholds, setThresholds] =
-    useState<GradeThresholds>(defaultThresholds);
-  const [predictedRate, setPredictedRate] = useState("70");
-  const [savedMessage, setSavedMessage] = useState("");
-
-  useEffect(() => {
-    const saved = localStorage.getItem("gradeSimulatorV2");
-    if (!saved) return;
-
-    try {
-      const data = JSON.parse(saved) as SavedData;
-      setSubject(data.subject ?? "");
-      setSyllabusUrl(data.syllabusUrl ?? "");
-      setItems(data.items?.length ? data.items : initialItems);
-      setThresholds(data.thresholds ?? defaultThresholds);
-      setPredictedRate(data.predictedRate ?? "70");
-    } catch {
-      localStorage.removeItem("gradeSimulatorV2");
-    }
-  }, []);
-
-  const result = useMemo(() => {
+function calculate(items: EvaluationItem[], thresholds: GradeThresholds, predictedRate: string) {
     const configuredWeight = items.reduce(
       (sum, item) => sum + toNumber(item.weight),
       0,
@@ -122,17 +100,16 @@ export default function Home() {
     const invalidEarned = items.some((item) => {
       if (item.earned.trim() === "") return false;
       return (
-        toNumber(item.earned) < 0 ||
+        !Number.isFinite(Number(item.earned)) || toNumber(item.earned) < 0 ||
         toNumber(item.earned) > toNumber(item.weight)
       );
     });
 
     const invalidWeight =
-      configuredWeight <= 0 ||
-      configuredWeight > 100 ||
-      items.some((item) => toNumber(item.weight) < 0);
+      Math.abs(configuredWeight - 100) > 0.000001 ||
+      items.some((item) => item.weight.trim() === "" || !Number.isFinite(Number(item.weight)) || toNumber(item.weight) < 0);
 
-    const invalidThresholds = !(
+    const invalidThresholds = Object.values(thresholds).some((value) => value.trim() === "" || !Number.isFinite(Number(value)) || Number(value) < 0 || Number(value) > 100) || !(
       thresholdValues.C <= thresholdValues.B &&
       thresholdValues.B <= thresholdValues.A &&
       thresholdValues.A <= thresholdValues.S
@@ -149,7 +126,79 @@ export default function Home() {
       invalidWeight,
       invalidThresholds,
     };
-  }, [items, predictedRate, thresholds]);
+}
+
+function isInvalid(result: ReturnType<typeof calculate>) {
+  return result.invalidEarned || result.invalidWeight || result.invalidThresholds;
+}
+
+function isSavedData(value: unknown): value is SavedData {
+  if (typeof value !== "object" || value === null) return false;
+  const data = value as Partial<SavedData>;
+  return typeof data.subject === "string" && typeof data.syllabusUrl === "string" &&
+    typeof data.predictedRate === "string" && data.predictedRate.trim() !== "" &&
+    Number.isFinite(Number(data.predictedRate)) && Number(data.predictedRate) >= 0 && Number(data.predictedRate) <= 100 &&
+    Array.isArray(data.items) && data.items.every((item) => item && ["id", "name", "weight", "earned"].every((key) => typeof item[key as keyof EvaluationItem] === "string")) &&
+    !!data.thresholds && (["C", "B", "A", "S"] as const).every((grade) => typeof data.thresholds?.[grade] === "string");
+}
+
+function isCourse(value: unknown): value is Course {
+  return isSavedData(value) && typeof (value as Course).id === "string";
+}
+
+export default function Home() {
+  const [subject, setSubject] = useState("");
+  const [syllabusUrl, setSyllabusUrl] = useState("");
+  const [items, setItems] = useState<EvaluationItem[]>(initialItems);
+  const [thresholds, setThresholds] =
+    useState<GradeThresholds>(defaultThresholds);
+  const [predictedRate, setPredictedRate] = useState("70");
+  const [savedMessage, setSavedMessage] = useState("");
+
+  const [courses, setCourses] = useState<Course[]>([]);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [ready, setReady] = useState(false);
+  const [storageError, setStorageError] = useState("");
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      try {
+        const stored = localStorage.getItem(storageKey);
+        const legacy = stored === null ? localStorage.getItem("gradeSimulatorV2") : null;
+        let loaded: Course[] = [];
+        let selected: string | null = null;
+        if (stored !== null) {
+          const data = JSON.parse(stored) as { courses?: unknown; activeId?: unknown };
+          if (!data || !Array.isArray(data.courses) || !data.courses.every(isCourse)) throw new Error("invalid storage");
+          loaded = data.courses;
+          selected = typeof data.activeId === "string" ? data.activeId : null;
+        } else if (legacy !== null) {
+          const data: unknown = JSON.parse(legacy);
+          if (!isSavedData(data)) throw new Error("invalid legacy");
+          const course = { ...data, id: crypto.randomUUID() };
+          loaded = [course];
+          selected = course.id;
+        }
+        setCourses(loaded);
+        const current = loaded.find((course) => course.id === selected) ?? loaded[0];
+        if (current) {
+          setActiveId(current.id);
+          setSubject(current.subject);
+          setSyllabusUrl(current.syllabusUrl);
+          setItems(current.items);
+          setThresholds(current.thresholds);
+          setPredictedRate(current.predictedRate);
+        }
+      } catch {
+        setStorageError("保存データを読み込めませんでした。上書き防止のため保存を停止しています。");
+      } finally {
+        setReady(true);
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  const result = useMemo(() => calculate(items, thresholds, predictedRate), [items, thresholds, predictedRate]);
 
   const updateItem = (
     id: string,
@@ -179,21 +228,64 @@ export default function Home() {
     setItems((current) => current.filter((item) => item.id !== id));
   };
 
-  const saveData = () => {
-    const data: SavedData = {
-      subject,
-      syllabusUrl,
-      items,
-      thresholds,
-      predictedRate,
-    };
+  const draft: SavedData = { subject, syllabusUrl, items, thresholds, predictedRate };
+  const hasError = isInvalid(result);
+  const activeCourse = courses.find((course) => course.id === activeId);
+  const dirty = activeCourse
+    ? JSON.stringify(draft) !== JSON.stringify({
+        subject: activeCourse.subject, syllabusUrl: activeCourse.syllabusUrl, items: activeCourse.items,
+        thresholds: activeCourse.thresholds, predictedRate: activeCourse.predictedRate,
+      })
+    : subject !== "" || syllabusUrl !== "" || JSON.stringify(items) !== JSON.stringify(initialItems) ||
+      JSON.stringify(thresholds) !== JSON.stringify(defaultThresholds) || predictedRate !== "70";
 
-    localStorage.setItem("gradeSimulatorV2", JSON.stringify(data));
-    setSavedMessage("入力内容を保存しました。");
+  const persist = (next: Course[], selected: string | null) => {
+    if (!ready || storageError) return false;
+    try {
+      localStorage.setItem(storageKey, JSON.stringify({ courses: next, activeId: selected }));
+      setCourses(next);
+      return true;
+    } catch {
+      setSavedMessage("保存できませんでした。ブラウザの保存設定を確認してください。");
+      return false;
+    }
   };
 
-  const hasError =
-    result.invalidEarned || result.invalidWeight || result.invalidThresholds;
+  const openCourse = (course?: Course) => {
+    setActiveId(course?.id ?? null);
+    setSubject(course?.subject ?? "");
+    setSyllabusUrl(course?.syllabusUrl ?? "");
+    setItems(course?.items ?? initialItems);
+    setThresholds(course?.thresholds ?? defaultThresholds);
+    setPredictedRate(course?.predictedRate ?? "70");
+    setSavedMessage("");
+  };
+
+  const selectCourse = (course?: Course) => {
+    if (!ready || (course && course.id === activeId)) return;
+    if (dirty && !window.confirm("未保存の変更を破棄して切り替えますか？")) return;
+    openCourse(course);
+  };
+
+  const saveData = () => {
+    if (!ready || storageError || hasError || !subject.trim()) return;
+    const id = activeId ?? crypto.randomUUID();
+    const course: Course = { ...draft, subject: subject.trim(), id };
+    const next = activeCourse ? courses.map((entry) => entry.id === id ? course : entry) : [...courses, course];
+    if (persist(next, id)) {
+      setActiveId(id);
+      setSubject(course.subject);
+      setSavedMessage("入力内容を保存しました。");
+    }
+  };
+
+  const deleteCourse = (course: Course) => {
+    if (!window.confirm(course.subject + "を削除しますか？")) return;
+    if (course.id === activeId && dirty && !window.confirm("未保存の変更も破棄しますか？")) return;
+    const next = courses.filter((entry) => entry.id !== course.id);
+    const selected = course.id === activeId ? next[0] : activeCourse;
+    if (persist(next, selected?.id ?? null) && course.id === activeId) openCourse(selected);
+  };
 
   return (
     <main className="min-h-screen bg-zinc-100 px-4 py-8 text-zinc-900">
@@ -209,7 +301,43 @@ export default function Home() {
         </section>
 
         <section className="rounded-2xl bg-white p-6 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-xl font-bold">履修科目一覧</h2>
+              <p className="mt-1 text-sm text-zinc-500">保存済みの科目を比較できます。未保存の変更は一覧に反映されません。</p>
+            </div>
+            <button type="button" disabled={!ready} onClick={() => selectCourse()} className="rounded-lg bg-zinc-900 px-4 py-2 font-semibold text-white disabled:opacity-50">新しい科目</button>
+          </div>
+          {storageError && <p role="alert" className="mt-3 text-red-700">{storageError}</p>}
+          {!ready ? <p className="mt-4">読み込み中...</p> : courses.length === 0 ? (
+            <p className="mt-4 text-zinc-500">まだ保存された科目がありません。下の入力欄から登録してください。</p>
+          ) : (
+            <div className="mt-4 space-y-3">
+              {courses.map((course) => {
+                const summary = calculate(course.items, course.thresholds, course.predictedRate);
+                const invalid = isInvalid(summary);
+                return (
+                  <div key={course.id} className={"rounded-xl border p-4 " + (activeId === course.id ? "border-zinc-900" : "border-zinc-200")}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <button type="button" onClick={() => selectCourse(course)} className="text-left font-bold underline underline-offset-4">{course.subject}{activeId === course.id ? "（編集中）" : ""}</button>
+                      <button type="button" disabled={!!storageError} onClick={() => deleteCourse(course)} className="text-sm text-red-700 disabled:opacity-50">削除</button>
+                    </div>
+                    <div className="mt-3 grid grid-cols-1 gap-2 text-sm sm:grid-cols-3">
+                      <p>現在得点：<strong>{invalid ? "-" : round1(summary.currentScore) + "点"}</strong></p>
+                      <p>単位まで：<strong>{invalid ? "要確認" : "あと" + round1(summary.needs.C) + "点"}</strong></p>
+                      <p>予想評定：<strong>{invalid ? "要確認" : summary.grade}</strong> {!invalid && <span>（残りの{course.predictedRate}%取得）</span>}</p>
+                    </div>
+                    {!invalid && summary.needs.C > summary.remainingWeight + 0.000001 && <p className="mt-2 text-sm text-red-700">残りの配点では単位取得基準に到達できません。</p>}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        <section className="rounded-2xl bg-white p-6 shadow-sm">
           <h2 className="text-xl font-bold">科目情報</h2>
+          <p className="mt-1 text-sm text-zinc-500">{activeId ? "保存済み科目を編集中" : "新規登録"}{dirty ? "・未保存の変更があります" : ""}</p>
           <div className="mt-4 grid gap-4 md:grid-cols-2">
             <label className="block">
               <span className="mb-1 block font-medium">科目名</span>
@@ -365,13 +493,13 @@ export default function Home() {
             <h2 className="font-bold">入力内容を確認してください</h2>
             <ul className="mt-2 list-disc space-y-1 pl-5 text-sm">
               {result.invalidWeight && (
-                <li>配点は0以上で、登録済み配点合計は100点以下にしてください。</li>
+                <li>配点を入力し、0以上かつ合計100点にしてください。</li>
               )}
               {result.invalidEarned && (
                 <li>獲得点は0以上かつ、その評価項目の配点以下にしてください。</li>
               )}
               {result.invalidThresholds && (
-                <li>評定基準は C ≦ B ≦ A ≦ S の順にしてください。</li>
+                <li>評定基準は0〜100点で、C ≦ B ≦ A ≦ S の順にしてください。</li>
               )}
             </ul>
           </section>
@@ -432,17 +560,18 @@ export default function Home() {
           <button
             type="button"
             onClick={saveData}
-            className="w-full rounded-lg bg-black p-3 font-bold text-white"
+            disabled={!ready || !!storageError || hasError || !subject.trim()}
+            className="w-full rounded-lg bg-black p-3 font-bold text-white disabled:opacity-50"
           >
             入力内容を保存
           </button>
-          {savedMessage && (
+          {savedMessage && !dirty && (
             <p className="mt-3 text-center text-sm font-medium text-green-700">
               {savedMessage}
             </p>
           )}
           <p className="mt-2 text-center text-sm text-zinc-500">
-            現在はこのブラウザのlocalStorageに保存します。
+            科目名と有効な評価配分を入力して保存してください。このブラウザのlocalStorageに保存します。
           </p>
         </section>
       </div>
