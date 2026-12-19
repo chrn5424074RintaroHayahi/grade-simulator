@@ -49,3 +49,10 @@ After changing calculation logic:
 - Never treat missing or unconfirmed requirements as satisfied; show a warning for unmet conditions.
 - Preserve saved courses without requirements when loading older localStorage data.
 - Run `npm test` after changing `lib/grade.ts`; keep regression cases for both scoring and mandatory conditions.
+
+## Review order and acceptance criteria
+- Agree on a small vertical slice and acceptance examples before editing; review the plan with the developer.
+- Show required remaining score rate only for reachable targets; use explicit achieved, unreachable, or invalid states instead of dividing by zero. Do not interpret required rates as probabilities.
+- Review order is invalid input, unreachable score, unmet condition, unknown condition, remaining score, achieved. It is a review aid, not a prediction of success or study time.
+- Run `npm run check` (lint, unit tests, and production build) before release when available; inspect the actual results and verify the public URL without authentication. Do not describe missing execution as passed.
+- Preserve previous localStorage schema and saved data; obtain feedback from the actual target user before adding optional features.
