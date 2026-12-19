@@ -2,19 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 
-type EvaluationItem = {
-  id: string;
-  name: string;
-  weight: string;
-  earned: string;
-};
-
-type GradeThresholds = {
-  C: string;
-  B: string;
-  A: string;
-  S: string;
-};
+import { calculate, round1, isInvalid, isRequirement, summarizeRequirements, assessCredit, type EvaluationItem, type GradeThresholds, type Requirement, type RequirementStatus } from "../lib/grade";
 
 type SavedData = {
   subject: string;
@@ -22,6 +10,7 @@ type SavedData = {
   items: EvaluationItem[];
   thresholds: GradeThresholds;
   predictedRate: string;
+  requirements?: Requirement[];
 };
 
 type Course = SavedData & { id: string };
@@ -40,104 +29,13 @@ const defaultThresholds: GradeThresholds = {
   S: "90",
 };
 
-function toNumber(value: string) {
-  const num = Number(value);
-  return Number.isFinite(num) ? num : 0;
-}
-
-function round1(value: number) {
-  return Math.round(value * 10) / 10;
-}
-
-function calculate(items: EvaluationItem[], thresholds: GradeThresholds, predictedRate: string) {
-    const configuredWeight = items.reduce(
-      (sum, item) => sum + toNumber(item.weight),
-      0,
-    );
-
-    const completedItems = items.filter((item) => item.earned.trim() !== "");
-
-    const completedWeight = completedItems.reduce(
-      (sum, item) => sum + toNumber(item.weight),
-      0,
-    );
-
-    const currentScore = completedItems.reduce(
-      (sum, item) => sum + toNumber(item.earned),
-      0,
-    );
-
-    const remainingWeight = Math.max(configuredWeight - completedWeight, 0);
-    const predictedRemaining =
-      remainingWeight * (toNumber(predictedRate) / 100);
-    const predictedFinal = currentScore + predictedRemaining;
-
-    const thresholdValues = {
-      C: toNumber(thresholds.C),
-      B: toNumber(thresholds.B),
-      A: toNumber(thresholds.A),
-      S: toNumber(thresholds.S),
-    };
-
-    const grade =
-      predictedFinal >= thresholdValues.S
-        ? "S"
-        : predictedFinal >= thresholdValues.A
-          ? "A"
-          : predictedFinal >= thresholdValues.B
-            ? "B"
-            : predictedFinal >= thresholdValues.C
-              ? "C"
-              : "単位取得基準未満";
-
-    const needs = {
-      C: Math.max(thresholdValues.C - currentScore, 0),
-      B: Math.max(thresholdValues.B - currentScore, 0),
-      A: Math.max(thresholdValues.A - currentScore, 0),
-      S: Math.max(thresholdValues.S - currentScore, 0),
-    };
-
-    const invalidEarned = items.some((item) => {
-      if (item.earned.trim() === "") return false;
-      return (
-        !Number.isFinite(Number(item.earned)) || toNumber(item.earned) < 0 ||
-        toNumber(item.earned) > toNumber(item.weight)
-      );
-    });
-
-    const invalidWeight =
-      Math.abs(configuredWeight - 100) > 0.000001 ||
-      items.some((item) => item.weight.trim() === "" || !Number.isFinite(Number(item.weight)) || toNumber(item.weight) < 0);
-
-    const invalidThresholds = Object.values(thresholds).some((value) => value.trim() === "" || !Number.isFinite(Number(value)) || Number(value) < 0 || Number(value) > 100) || !(
-      thresholdValues.C <= thresholdValues.B &&
-      thresholdValues.B <= thresholdValues.A &&
-      thresholdValues.A <= thresholdValues.S
-    );
-
-    return {
-      configuredWeight,
-      currentScore,
-      remainingWeight,
-      predictedFinal,
-      grade,
-      needs,
-      invalidEarned,
-      invalidWeight,
-      invalidThresholds,
-    };
-}
-
-function isInvalid(result: ReturnType<typeof calculate>) {
-  return result.invalidEarned || result.invalidWeight || result.invalidThresholds;
-}
-
 function isSavedData(value: unknown): value is SavedData {
   if (typeof value !== "object" || value === null) return false;
   const data = value as Partial<SavedData>;
   return typeof data.subject === "string" && typeof data.syllabusUrl === "string" &&
     typeof data.predictedRate === "string" && data.predictedRate.trim() !== "" &&
     Number.isFinite(Number(data.predictedRate)) && Number(data.predictedRate) >= 0 && Number(data.predictedRate) <= 100 &&
+    (data.requirements === undefined || (Array.isArray(data.requirements) && data.requirements.every(isRequirement))) &&
     Array.isArray(data.items) && data.items.every((item) => item && ["id", "name", "weight", "earned"].every((key) => typeof item[key as keyof EvaluationItem] === "string")) &&
     !!data.thresholds && (["C", "B", "A", "S"] as const).every((grade) => typeof data.thresholds?.[grade] === "string");
 }
@@ -154,6 +52,7 @@ export default function Home() {
     useState<GradeThresholds>(defaultThresholds);
   const [predictedRate, setPredictedRate] = useState("70");
   const [savedMessage, setSavedMessage] = useState("");
+  const [requirements, setRequirements] = useState<Requirement[]>([]);
 
   const [courses, setCourses] = useState<Course[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -188,6 +87,7 @@ export default function Home() {
           setItems(current.items);
           setThresholds(current.thresholds);
           setPredictedRate(current.predictedRate);
+          setRequirements(current.requirements ?? []);
         }
       } catch {
         setStorageError("保存データを読み込めませんでした。上書き防止のため保存を停止しています。");
@@ -228,16 +128,23 @@ export default function Home() {
     setItems((current) => current.filter((item) => item.id !== id));
   };
 
-  const draft: SavedData = { subject, syllabusUrl, items, thresholds, predictedRate };
-  const hasError = isInvalid(result);
+  const conditionSummary = summarizeRequirements(requirements);
+  const draft: SavedData = { subject, syllabusUrl, items, thresholds, predictedRate, requirements };
+  const hasError = isInvalid(result) || conditionSummary.invalid;
+
+  const addRequirement = () => setRequirements((current) => [...current, { id: crypto.randomUUID(), name: "", status: "pending" }]);
+  const updateRequirement = (id: string, changes: Partial<Pick<Requirement, "name" | "status">>) => {
+    setRequirements((current) => current.map((item) => item.id === id ? { ...item, ...changes } : item));
+  };
+  const removeRequirement = (id: string) => setRequirements((current) => current.filter((item) => item.id !== id));
   const activeCourse = courses.find((course) => course.id === activeId);
   const dirty = activeCourse
     ? JSON.stringify(draft) !== JSON.stringify({
         subject: activeCourse.subject, syllabusUrl: activeCourse.syllabusUrl, items: activeCourse.items,
-        thresholds: activeCourse.thresholds, predictedRate: activeCourse.predictedRate,
+        thresholds: activeCourse.thresholds, predictedRate: activeCourse.predictedRate, requirements: activeCourse.requirements ?? [],
       })
     : subject !== "" || syllabusUrl !== "" || JSON.stringify(items) !== JSON.stringify(initialItems) ||
-      JSON.stringify(thresholds) !== JSON.stringify(defaultThresholds) || predictedRate !== "70";
+      JSON.stringify(thresholds) !== JSON.stringify(defaultThresholds) || predictedRate !== "70" || requirements.length > 0;
 
   const persist = (next: Course[], selected: string | null) => {
     if (!ready || storageError) return false;
@@ -258,6 +165,7 @@ export default function Home() {
     setItems(course?.items ?? initialItems);
     setThresholds(course?.thresholds ?? defaultThresholds);
     setPredictedRate(course?.predictedRate ?? "70");
+    setRequirements(course?.requirements ?? []);
     setSavedMessage("");
   };
 
@@ -315,7 +223,7 @@ export default function Home() {
             <div className="mt-4 space-y-3">
               {courses.map((course) => {
                 const summary = calculate(course.items, course.thresholds, course.predictedRate);
-                const invalid = isInvalid(summary);
+                const invalid = isInvalid(summary) || summarizeRequirements(course.requirements ?? []).invalid;
                 return (
                   <div key={course.id} className={"rounded-xl border p-4 " + (activeId === course.id ? "border-zinc-900" : "border-zinc-200")}>
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -324,10 +232,11 @@ export default function Home() {
                     </div>
                     <div className="mt-3 grid grid-cols-1 gap-2 text-sm sm:grid-cols-3">
                       <p>現在得点：<strong>{invalid ? "-" : round1(summary.currentScore) + "点"}</strong></p>
-                      <p>単位まで：<strong>{invalid ? "要確認" : "あと" + round1(summary.needs.C) + "点"}</strong></p>
-                      <p>予想評定：<strong>{invalid ? "要確認" : summary.grade}</strong> {!invalid && <span>（残りの{course.predictedRate}%取得）</span>}</p>
+                      <p>得点基準まで：<strong>{invalid ? "要確認" : "あと" + round1(summary.needs.C) + "点"}</strong></p>
+                      <p>得点のみの予想評定：<strong>{invalid ? "要確認" : summary.grade}</strong> {!invalid && <span>（残りの{course.predictedRate}%取得）</span>}</p>
                     </div>
-                    {!invalid && summary.needs.C > summary.remainingWeight + 0.000001 && <p className="mt-2 text-sm text-red-700">残りの配点では単位取得基準に到達できません。</p>}
+                    <p className="mt-3 rounded-lg bg-zinc-100 p-3 text-sm font-medium">単位取得の見通し：{assessCredit(summary, course.requirements ?? [])}</p>
+                    {summarizeRequirements(course.requirements ?? []).unmet > 0 && <p className="mt-2 text-sm text-red-700">未達成の必須条件があります。</p>}
                   </div>
                 );
               })}
@@ -488,10 +397,42 @@ export default function Home() {
           </label>
         </section>
 
+        <section className="rounded-2xl bg-white p-6 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-xl font-bold">単位取得の必須条件</h2>
+              <p className="mt-1 text-sm text-zinc-500">シラバスを確認し、得点以外の条件を登録してください。達成状況は自分で更新します。</p>
+            </div>
+            <button type="button" onClick={addRequirement} className="rounded-lg bg-zinc-900 px-4 py-2 font-semibold text-white">条件を追加</button>
+          </div>
+          {requirements.length === 0 && <p className="mt-4 text-sm text-zinc-600">必須条件は未登録です。条件がない場合もシラバスを確認してください。</p>}
+          <div className="mt-4 space-y-3">
+            {requirements.map((item) => (
+              <div key={item.id} className="grid gap-3 rounded-xl border border-zinc-200 p-4 md:grid-cols-[2fr_1fr_auto]">
+                <label>
+                  <span className="mb-1 block text-sm font-medium">必須条件</span>
+                  <input value={item.name} onChange={(e) => updateRequirement(item.id, { name: e.target.value })} placeholder="例：出席10回以上、期末試験を受験" className="w-full rounded-lg border border-zinc-300 p-2.5" />
+                </label>
+                <label>
+                  <span className="mb-1 block text-sm font-medium">達成状況</span>
+                  <select value={item.status} onChange={(e) => updateRequirement(item.id, { status: e.target.value as RequirementStatus })} className="w-full rounded-lg border border-zinc-300 bg-white p-2.5">
+                    <option value="pending">未確認・予定</option>
+                    <option value="met">達成済み</option>
+                    <option value="unmet">未達成</option>
+                  </select>
+                </label>
+                <button type="button" onClick={() => removeRequirement(item.id)} className="self-end rounded-lg border border-zinc-300 px-3 py-2.5 text-sm">削除</button>
+              </div>
+            ))}
+          </div>
+          <p className="mt-4 text-sm">達成済み {conditionSummary.met}件 ／ 未確認・予定 {conditionSummary.pending}件 ／ 未達成 {conditionSummary.unmet}件</p>
+        </section>
+
         {hasError && (
           <section className="rounded-2xl border border-red-300 bg-red-50 p-5 text-red-800">
             <h2 className="font-bold">入力内容を確認してください</h2>
             <ul className="mt-2 list-disc space-y-1 pl-5 text-sm">
+              {conditionSummary.invalid && <li>必須条件の内容を入力してください。</li>}
               {result.invalidWeight && (
                 <li>配点を入力し、0以上かつ合計100点にしてください。</li>
               )}
@@ -532,10 +473,17 @@ export default function Home() {
           </div>
 
           <div className="mt-5 rounded-xl bg-white p-5 text-zinc-900">
-            <p className="text-sm text-zinc-500">予想評定</p>
+            <p className="text-sm text-zinc-500">得点のみの予想評定</p>
             <p className="mt-1 text-3xl font-bold">
               {hasError ? "入力エラー" : result.grade}
             </p>
+          </div>
+
+          <div className="mt-4 rounded-xl bg-white/10 p-4">
+            <p className="text-sm text-zinc-300">必須条件を含む単位取得の見通し</p>
+            <p className="mt-1 font-bold">{assessCredit(result, requirements)}</p>
+            {conditionSummary.unmet > 0 && <p className="mt-2 text-sm text-red-200">未達成の必須条件があります。得点基準に達しても単位取得は保証されません。</p>}
+            <p className="mt-2 text-sm text-zinc-300">登録した条件と得点に基づく参考情報です。実際の単位認定は大学の規定・シラバスに従います。</p>
           </div>
 
           <div className="mt-5 grid grid-cols-2 gap-3 md:grid-cols-4">
