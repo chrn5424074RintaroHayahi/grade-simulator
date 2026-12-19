@@ -87,7 +87,10 @@ export function calculate(items: EvaluationItem[], thresholds: GradeThresholds, 
       thresholdValues.A <= thresholdValues.S
     );
 
+    const invalidRate = predictedRate.trim() === "" || !Number.isFinite(Number(predictedRate)) || Number(predictedRate) < 0 || Number(predictedRate) > 100;
+
     return {
+      invalidRate,
       configuredWeight,
       currentScore,
       remainingWeight,
@@ -101,7 +104,7 @@ export function calculate(items: EvaluationItem[], thresholds: GradeThresholds, 
 }
 
 export function isInvalid(result: ReturnType<typeof calculate>) {
-  return result.invalidEarned || result.invalidWeight || result.invalidThresholds;
+  return result.invalidEarned || result.invalidWeight || result.invalidThresholds || result.invalidRate;
 }
 
 export type RequirementStatus = "pending" | "met" | "unmet";
@@ -134,4 +137,36 @@ export function assessCredit(result: ReturnType<typeof calculate>, requirements:
   if (result.needs.C === 0) return "得点基準と登録済みの必須条件を達成";
   if (result.grade !== "単位取得基準未満") return "登録条件達成・予想得点は基準以上";
   return "登録条件達成・予想得点は基準未満";
+}
+
+/** Required percentage of the remaining available points, not a pass probability. */
+export function targetProgress(result: ReturnType<typeof calculate>, grade: keyof GradeThresholds) {
+  const needed = result.needs[grade];
+  if (isInvalid(result)) return { status: "invalid" as const, rate: null };
+  if (needed <= 0.000001) return { status: "achieved" as const, rate: 0 };
+  if (result.remainingWeight <= 0 || needed > result.remainingWeight + 0.000001) {
+    return { status: "impossible" as const, rate: null };
+  }
+  const rate = Math.min(100, Math.ceil((needed / result.remainingWeight) * 1000 - 1e-9) / 10);
+  return { status: "reachable" as const, rate };
+}
+
+export function targetRateLabel(result: ReturnType<typeof calculate>, grade: keyof GradeThresholds) {
+  const progress = targetProgress(result, grade);
+  if (progress.status === "invalid") return "入力を確認";
+  if (progress.status === "achieved") return "得点基準達成";
+  if (progress.status === "impossible") return "残りの配点では到達不可";
+  return "残りの " + progress.rate + "% 以上";
+}
+
+/** Triage for review, not a prediction of study time or success. */
+export function reviewPriority(result: ReturnType<typeof calculate>, requirements: Requirement[]) {
+  const condition = summarizeRequirements(requirements);
+  const target = targetProgress(result, "C");
+  if (target.status === "invalid" || condition.invalid) return { order: 0, label: "入力を確認", rate: 0 };
+  if (target.status === "impossible") return { order: 1, label: "得点基準に到達不可・確認優先", rate: 0 };
+  if (condition.status === "unmet") return { order: 2, label: "未達成条件あり・確認優先", rate: target.rate ?? 0 };
+  if (condition.status === "pending" || condition.status === "unregistered") return { order: 3, label: "条件の確認が必要", rate: target.rate ?? 0 };
+  if (target.status === "reachable") return { order: 4, label: "残りの得点を確保", rate: target.rate ?? 0 };
+  return { order: 5, label: "登録条件・得点基準達成", rate: 0 };
 }
