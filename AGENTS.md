@@ -43,3 +43,9 @@ After changing calculation logic:
 - Never commit secrets or service keys.
 - Use environment variables for future Supabase/Vercel secrets.
 - Current persistence uses browser localStorage; do not describe it as server-side persistence.
+
+## Credit requirements
+- Keep score-only grade projections separate from mandatory non-score conditions.
+- Never treat missing or unconfirmed requirements as satisfied; show a warning for unmet conditions.
+- Preserve saved courses without requirements when loading older localStorage data.
+- Run `npm test` after changing `lib/grade.ts`; keep regression cases for both scoring and mandatory conditions.
