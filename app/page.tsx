@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 
-import { calculate, round1, isInvalid, isRequirement, summarizeRequirements, assessCredit, type EvaluationItem, type GradeThresholds, type Requirement, type RequirementStatus } from "../lib/grade";
+import { calculate, round1, isInvalid, isRequirement, summarizeRequirements, assessCredit, targetRateLabel, reviewPriority, type EvaluationItem, type GradeThresholds, type Requirement, type RequirementStatus } from "../lib/grade";
 
 type SavedData = {
   subject: string;
@@ -55,6 +55,7 @@ export default function Home() {
   const [requirements, setRequirements] = useState<Requirement[]>([]);
 
   const [courses, setCourses] = useState<Course[]>([]);
+  const [sortByPriority, setSortByPriority] = useState(true);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
   const [storageError, setStorageError] = useState("");
@@ -99,6 +100,17 @@ export default function Home() {
   }, []);
 
   const result = useMemo(() => calculate(items, thresholds, predictedRate), [items, thresholds, predictedRate]);
+
+  const courseSummaries = useMemo(() => {
+    const summaries = courses.map((course) => {
+      const score = calculate(course.items, course.thresholds, course.predictedRate);
+      const conditions = summarizeRequirements(course.requirements ?? []);
+      return { course, score, conditions, priority: reviewPriority(score, course.requirements ?? []) };
+    });
+    return sortByPriority
+      ? summaries.sort((a, b) => a.priority.order - b.priority.order || b.priority.rate - a.priority.rate)
+      : summaries;
+  }, [courses, sortByPriority]);
 
   const updateItem = (
     id: string,
@@ -212,31 +224,35 @@ export default function Home() {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-xl font-bold">履修科目一覧</h2>
-              <p className="mt-1 text-sm text-zinc-500">保存済みの科目を比較できます。未保存の変更は一覧に反映されません。</p>
+              <p className="mt-1 text-sm text-zinc-500">保存済みの科目の必要得点率と必須条件を比較できます。未保存の変更は一覧に反映されません。</p>
             </div>
             <button type="button" disabled={!ready} onClick={() => selectCourse()} className="rounded-lg bg-zinc-900 px-4 py-2 font-semibold text-white disabled:opacity-50">新しい科目</button>
           </div>
+          <label className="mt-4 flex items-center gap-2 text-sm"><input type="checkbox" checked={sortByPriority} onChange={(e) => setSortByPriority(e.target.checked)} />確認優先順で表示</label>
+          <p className="mt-2 text-xs text-zinc-600">入力不備・得点基準に到達不可・条件未達成・条件未確認・残りの得点確保・基準達成の順に表示します。同じ区分内では必要得点率の高い順です。学習時間や単位取得確率の予測ではありません。</p>
           {storageError && <p role="alert" className="mt-3 text-red-700">{storageError}</p>}
           {!ready ? <p className="mt-4">読み込み中...</p> : courses.length === 0 ? (
             <p className="mt-4 text-zinc-500">まだ保存された科目がありません。下の入力欄から登録してください。</p>
           ) : (
             <div className="mt-4 space-y-3">
-              {courses.map((course) => {
-                const summary = calculate(course.items, course.thresholds, course.predictedRate);
-                const invalid = isInvalid(summary) || summarizeRequirements(course.requirements ?? []).invalid;
+              {courseSummaries.map(({ course, score: summary, conditions, priority }) => {
+                const invalid = isInvalid(summary) || conditions.invalid;
                 return (
                   <div key={course.id} className={"rounded-xl border p-4 " + (activeId === course.id ? "border-zinc-900" : "border-zinc-200")}>
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <button type="button" onClick={() => selectCourse(course)} className="text-left font-bold underline underline-offset-4">{course.subject}{activeId === course.id ? "（編集中）" : ""}</button>
+                      <button type="button" onClick={() => selectCourse(course)} className="min-w-0 break-all text-left font-bold underline underline-offset-4">{course.subject}{activeId === course.id ? "（編集中）" : ""}</button>
                       <button type="button" disabled={!!storageError} onClick={() => deleteCourse(course)} className="text-sm text-red-700 disabled:opacity-50">削除</button>
                     </div>
-                    <div className="mt-3 grid grid-cols-1 gap-2 text-sm sm:grid-cols-3">
+                    <p className="mt-2 text-sm font-semibold text-zinc-700">{priority.label}</p>
+                    <div className="mt-3 grid grid-cols-1 gap-2 text-sm sm:grid-cols-2">
                       <p>現在得点：<strong>{invalid ? "-" : round1(summary.currentScore) + "点"}</strong></p>
                       <p>得点基準まで：<strong>{invalid ? "要確認" : "あと" + round1(summary.needs.C) + "点"}</strong></p>
+                      <p>単位の得点基準に必要な得点率：<strong>{invalid ? "要確認" : targetRateLabel(summary, "C")}</strong></p>
                       <p>得点のみの予想評定：<strong>{invalid ? "要確認" : summary.grade}</strong> {!invalid && <span>（残りの{course.predictedRate}%取得）</span>}</p>
                     </div>
                     <p className="mt-3 rounded-lg bg-zinc-100 p-3 text-sm font-medium">単位取得の見通し：{assessCredit(summary, course.requirements ?? [])}</p>
-                    {summarizeRequirements(course.requirements ?? []).unmet > 0 && <p className="mt-2 text-sm text-red-700">未達成の必須条件があります。</p>}
+                    <p className="mt-2 text-sm text-zinc-600">必須条件：達成 {conditions.met}件 ／ 未確認・予定 {conditions.pending}件 ／ 未達成 {conditions.unmet}件{conditions.status === "unregistered" ? "（未登録）" : ""}</p>
+                    {conditions.unmet > 0 && <p className="mt-2 text-sm text-red-700">未達成の必須条件があります。</p>}
                   </div>
                 );
               })}
@@ -276,7 +292,7 @@ export default function Home() {
             <div>
               <h2 className="text-xl font-bold">評価項目</h2>
               <p className="mt-1 text-sm text-zinc-500">
-                未採点の項目は「獲得点」を空欄にしてください。
+                獲得点は配点に換算した点数を入力してください。未採点は空欄、確定した0点は0を入力します。
               </p>
             </div>
             <button
@@ -433,6 +449,7 @@ export default function Home() {
             <h2 className="font-bold">入力内容を確認してください</h2>
             <ul className="mt-2 list-disc space-y-1 pl-5 text-sm">
               {conditionSummary.invalid && <li>必須条件の内容を入力してください。</li>}
+              {result.invalidRate && <li>予想得点率は0〜100%で設定してください。</li>}
               {result.invalidWeight && (
                 <li>配点を入力し、0以上かつ合計100点にしてください。</li>
               )}
@@ -455,19 +472,19 @@ export default function Home() {
             <div className="rounded-xl bg-white/10 p-4">
               <p className="text-sm text-zinc-300">現在の獲得点</p>
               <p className="mt-1 text-3xl font-bold">
-                {round1(result.currentScore)}点
+                {isInvalid(result) ? "—" : round1(result.currentScore) + "点"}
               </p>
             </div>
             <div className="rounded-xl bg-white/10 p-4">
               <p className="text-sm text-zinc-300">未採点の配点</p>
               <p className="mt-1 text-3xl font-bold">
-                {round1(result.remainingWeight)}点
+                {isInvalid(result) ? "—" : round1(result.remainingWeight) + "点"}
               </p>
             </div>
             <div className="rounded-xl bg-white/10 p-4">
               <p className="text-sm text-zinc-300">予想最終得点</p>
               <p className="mt-1 text-3xl font-bold">
-                {hasError ? "-" : round1(result.predictedFinal)}点
+                {hasError ? "—" : round1(result.predictedFinal) + "点"}
               </p>
             </div>
           </div>
@@ -495,12 +512,13 @@ export default function Home() {
                     ? "-"
                     : "あと" + round1(result.needs[grade]) + "点"}
                 </p>
+                <p className="mt-2 text-sm text-zinc-200">{hasError ? "入力を確認" : targetRateLabel(result, grade)}</p>
               </div>
             ))}
           </div>
 
           <p className="mt-4 text-sm text-zinc-300">
-            予想評定は、現在の確定得点と「未採点部分で取れると予想する得点率」から計算したシミュレーションです。
+            必要得点率は「必要な残り点 ÷ 未採点の配点 × 100」で計算します（小数第1位に切り上げ）。単位取得確率ではありません。予想評定は利用者が設定した得点率に基づくシミュレーションです。
           </p>
         </section>
 
